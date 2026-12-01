@@ -14,7 +14,7 @@ A Claude Code plugin for macOS. When a session in the Claude desktop app is wait
 - **Snooze a card** with its clock button: 10 minutes, 1 hour or tomorrow morning. It comes back with a sound, unless that session finishes again first, in which case the new card shows straight away.
 - **Pause everything** for 30 minutes, 1 hour, until tomorrow morning or until you resume. While paused, cards and sounds are hidden. Cards still collect, and they appear together with one sound when the pause ends.
 - **Drag the stack anywhere.** Its place is remembered.
-- **Approval requests** get their own card and sound, when Claude Code reports one.
+- **Questions and approvals** get their own card and sound. A question from Claude shows the question and its options (click one to answer in the session); any other request says what Claude wants to do, such as the command it wants to run.
 - **Side chats** ("btw") are labelled by the session they came from, e.g. "Side chat · Weekly report", and start with the question you asked there last.
 
 ## The menu

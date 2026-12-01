@@ -247,6 +247,69 @@ def read_session(transcript_path, session_id=""):
     return name, reply, ask, options, latest
 
 
+def pending_tool(transcript_path):
+    """The last tool call this session made that has no result yet: the one
+    waiting for your approval or answer. Returns (name, input) or (None, {})."""
+    calls, answered = {}, set()
+    with open(transcript_path, errors="ignore") as fh:
+        for line in fh:
+            if '"tool_use"' not in line and '"tool_result"' not in line:
+                continue
+            try:
+                entry = json.loads(line)
+            except Exception:
+                continue
+            if entry.get("isSidechain"):
+                continue
+            content = entry.get("message", {}).get("content")
+            for part in content if isinstance(content, list) else []:
+                if not isinstance(part, dict):
+                    continue
+                if part.get("type") == "tool_use":
+                    calls[part.get("id")] = (part.get("name", ""), part.get("input") or {})
+                elif part.get("type") == "tool_result":
+                    answered.add(part.get("tool_use_id"))
+    waiting = [tid for tid in calls if tid not in answered]
+    return calls[waiting[-1]] if waiting else (None, {})
+
+
+def approval_card(transcript_path, message):
+    """Text, question and buttons for a "needs your input" card.
+
+    A question (AskUserQuestion) shows the question and its options; you choose
+    in the session, since the app only takes answers in its own window. Any
+    other request says what Claude wants to do."""
+    try:
+        name, data = pending_tool(transcript_path)
+    except OSError:
+        name, data = None, {}
+    if name == "AskUserQuestion":
+        questions = [q for q in data.get("questions") or [] if isinstance(q, dict)]
+        if questions:
+            first = questions[0]
+            body = first.get("question", "")
+            if len(questions) > 1:
+                body += "\n(+%d more question%s)" % (len(questions) - 1, "s" if len(questions) > 2 else "")
+            options = [{"label": o.get("label", ""), "reply": False}
+                       for o in first.get("options") or [] if isinstance(o, dict) and o.get("label")]
+            return body or "Claude has a question for you", "Choose in the session:", options
+    if name:
+        if name in ("Bash", "PowerShell"):
+            what = data.get("description") or data.get("command") or ""
+            body = "Wants to run: " + what
+        elif name in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
+            body = "Wants to change " + os.path.basename(data.get("file_path") or data.get("notebook_path") or "a file")
+        elif name == "WebFetch":
+            body = "Wants to open " + (data.get("url") or "a web page")
+        else:
+            label = name.split("__")[-1].replace("_", " ")
+            body = "Wants to use " + label
+        if len(body) > 220:
+            body = body[:217].rstrip() + "…"
+        return body, "", []
+    return message or "Needs your approval", "", []
+
+
 def app_session(session_id):
     """The Claude desktop app's record of this session: (local id, record).
 
@@ -380,7 +443,8 @@ def hook():
             name, _ = card_text(session_id, name, "", "")
         except Exception:
             name = ""
-        notify(name, message or "Needs your approval", session_id, "approval")
+        body, ask, options = approval_card(path, message)
+        notify(name, body, session_id, "approval", ask, options)
         return
     name, reply, ask, options = "", "", "", []
     try:

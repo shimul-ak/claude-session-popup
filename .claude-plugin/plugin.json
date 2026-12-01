@@ -1,7 +1,7 @@
 {
   "name": "session-popup",
   "displayName": "Session Popup",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "description": "macOS pop-up cards with a sound when a Claude Code session is waiting for you. One click opens the session; expand a card to see the full reply and answer its question.",
   "author": {
     "name": "shimul-ak",
