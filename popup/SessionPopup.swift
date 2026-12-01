@@ -452,8 +452,8 @@ final class Stack: NSObject {
         // cards handed over from an older stack keep their time and snooze
         if let t = Double(p["added"] ?? "") { card.added = Date(timeIntervalSince1970: t) }
         if let t = Double(p["snoozedUntil"] ?? ""), t > 0 { card.snoozedUntil = Date(timeIntervalSince1970: t) }
-        // a question shows its options straight away
-        if card.kind == "approval" && !card.options.isEmpty { card.expanded = true }
+        // a card with options shows them straight away
+        if !card.options.isEmpty { card.expanded = true }
         let handedOver = p["handover"] == "1"
         cards.removeAll { $0.id == card.id }  // a new card replaces the old one and its snooze
         if handedOver { cards.append(card) } else { cards.insert(card, at: 0) }
