@@ -237,7 +237,11 @@ if !previewMode {
     }
 }
 
-/// The newest built pop-up in ~/.claude/session-popup/bin, if it isn't this one.
+let startedAt = Date()
+
+/// The newest built pop-up in ~/.claude/session-popup/bin that was built after
+/// this stack started: an update. Older builds still on disk never count, so a
+/// stack can't hand its cards to an older version.
 func newerBuild() -> String? {
     let bin = dataDir + "bin/"
     let me = (CommandLine.arguments[0] as NSString).lastPathComponent
@@ -248,7 +252,7 @@ func newerBuild() -> String? {
               let m = attrs[.modificationDate] as? Date else { return nil }
         return (bin + n, m)
     }
-    return dated.max { $0.1 < $1.1 }?.0
+    return dated.filter { $0.1 > startedAt }.max { $0.1 < $1.1 }?.0
 }
 
 // ---- host ----------------------------------------------------------------------
