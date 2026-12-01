@@ -124,11 +124,40 @@ def pending_background(transcript_path):
     return still_running
 
 
-def read_session(transcript_path):
-    """The session's title, its last written reply, and the next-step question
-    with its buttons (the Claude app's next-step card), if the last turn
-    ended with one."""
-    name, reply, ask, options = "", "", "", []
+def prompt_text(entry):
+    """What the user typed, if this entry is one of their prompts; else None.
+
+    A prompt is plain text, or (in side chats and with attachments) a list of
+    parts in which app notes are wrapped in <system-reminder> tags and quoted
+    context sits in "> " lines after an <!-- attach --> marker.
+    """
+    if entry.get("type") != "user" or entry.get("isSidechain"):
+        return None
+    content = entry.get("message", {}).get("content")
+    parts = [content] if isinstance(content, str) else [
+        p.get("text", "") for p in content or [] if isinstance(p, dict) and p.get("type") == "text"]
+    if isinstance(content, list) and any(isinstance(p, dict) and p.get("type") == "tool_result" for p in content):
+        return None
+    words = []
+    for part in parts:
+        part = part.strip()
+        if not part or part.startswith("<system-reminder>") or part.startswith("<task-notification>") \
+                or part.startswith("<command-") or part.startswith("<local-command"):
+            continue
+        part = part.replace("<!-- attach -->", "")
+        lines = [l for l in part.splitlines() if not l.startswith(">")]
+        text = "\n".join(lines).strip()
+        if text:
+            words.append(text)
+    return " ".join(words) or None
+
+
+def read_session(transcript_path, session_id=""):
+    """The session's title, its last written reply, the next-step question with
+    its buttons (the Claude app's next-step card) if the last turn ended with
+    one, and the user's latest prompt in this session (not in a parent that a
+    side chat was forked from)."""
+    name, reply, ask, options, latest = "", "", "", [], ""
     with open(transcript_path, errors="ignore") as fh:
         for line in fh:
             if '"custom-title"' in line or '"agent-name"' in line:
@@ -138,16 +167,16 @@ def read_session(transcript_path):
                 except Exception:
                     pass
                 continue
-            if '"type":"user"' in line and '"tool_result"' not in line \
-                    and "<task-notification>" not in line:
+            if '"type":"user"' in line:
                 try:
                     entry = json.loads(line)
                 except Exception:
                     continue
-                content = entry.get("message", {}).get("content")
-                if not entry.get("isSidechain") and isinstance(content, str) \
-                        and not content.startswith("<"):
+                text = prompt_text(entry)
+                if text:
                     ask, options = "", []  # a new prompt: older buttons are stale
+                    if not session_id or entry.get("sessionId") in (None, session_id):
+                        latest = text
                 continue
             if '"type":"assistant"' not in line:
                 continue
@@ -184,27 +213,68 @@ def read_session(transcript_path):
     reply = re.sub(r"\n{3,}", "\n\n", reply).strip()
     if len(reply) > 1500:
         reply = reply[:1497].rstrip() + "…"
-    return name, reply, ask, options
+    return name, reply, ask, options, latest
 
 
-def session_link(session_id):
-    """The Claude desktop app's link that opens this exact session.
+def app_session(session_id):
+    """The Claude desktop app's record of this session: (local id, record).
 
     The app keeps one file per session, claude-code-sessions/<account>/<org>/
-    local_<id>.json, holding "cliSessionId" (the id hooks receive), and
-    claude://code/continue?session=local_<id> opens that session.
+    local_<id>.json, holding "cliSessionId" (the id hooks receive).
     """
     if not session_id:
-        return FALLBACK_URL
+        return None, {}
     needle = '"cliSessionId":"%s"' % session_id
     for path in glob.glob(os.path.join(SESSIONS_DIR, "*", "*", "local_*.json")):
         try:
             with open(path, errors="ignore") as fh:
-                if needle in fh.read(4096):
-                    return "claude://code/continue?session=" + os.path.basename(path)[:-len(".json")]
+                text = fh.read()
+            if needle in text:
+                try:
+                    record = json.loads(text)
+                except ValueError:
+                    record = {}
+                return os.path.basename(path)[:-len(".json")], record
         except OSError:
             continue
-    return FALLBACK_URL
+    return None, {}
+
+
+def session_link(session_id):
+    """claude://code/continue?session=local_<id> opens that exact session."""
+    local_id, _ = app_session(session_id)
+    return "claude://code/continue?session=" + local_id if local_id else FALLBACK_URL
+
+
+def side_chat_parent(record):
+    """For a "btw" side chat: the name of the session it was forked from."""
+    spawned = record.get("spawnedFrom") or {}
+    if not (spawned.get("btw") or spawned.get("sideSession")):
+        return None
+    parent_id = record.get("forkedFromSessionId") or spawned.get("sessionId") or ""
+    for path in glob.glob(os.path.join(SESSIONS_DIR, "*", "*", parent_id + ".json")):
+        try:
+            with open(path) as fh:
+                title = json.load(fh).get("title") or ""
+            if title:
+                return title
+        except (OSError, ValueError):
+            continue
+    return spawned.get("name") or "a session"
+
+
+def card_text(session_id, name, reply, latest):
+    """Side chats are labelled by the session they came from, and start with the
+    question you asked there last, so it is clear what the card is about."""
+    _, record = app_session(session_id)
+    parent = side_chat_parent(record)
+    if parent is None:
+        return name, reply
+    question = re.sub(r"\s+", " ", re.sub(r"^btw:?\s*", "", latest or "", flags=re.I)).strip()
+    if len(question) > 160:
+        question = question[:157].rstrip() + "…"
+    body = ("You asked: %s\n\n%s" % (question, reply)) if question else reply
+    return "Side chat · " + parent, body
 
 
 # ---- showing a card -------------------------------------------------------------
@@ -252,7 +322,8 @@ def hook():
         if "waiting for your input" in message.lower():
             return  # the Stop card already says this
         try:
-            name = read_session(path)[0]
+            name = read_session(path, session_id)[0]
+            name, _ = card_text(session_id, name, "", "")
         except Exception:
             name = ""
         notify(name, message or "Needs your approval", session_id, "approval")
@@ -261,7 +332,8 @@ def hook():
     try:
         if pending_background(path):
             return
-        name, reply, ask, options = read_session(path)
+        name, reply, ask, options, latest = read_session(path, session_id)
+        name, reply = card_text(session_id, name, reply, latest)
     except Exception:
         pass  # if reading fails, still tell the user
     notify(name, reply, session_id, "done", ask, options)

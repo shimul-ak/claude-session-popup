@@ -45,7 +45,7 @@ class ReadSession(unittest.TestCase):
             assistant({"type": "text", "text": "The fix is **ready**. See [the notes](x.md)."}),
             {"type": "custom-title", "customTitle": "Fix label"},
         ])
-        name, reply, ask, options = sp.read_session(path)
+        name, reply, ask, options, latest = sp.read_session(path)
         self.assertEqual(name, "Fix label")
         self.assertEqual(reply, "The fix is ready. See the notes.")
         self.assertEqual(ask, "Release it?")
@@ -58,7 +58,7 @@ class ReadSession(unittest.TestCase):
             user("Yes"),
             assistant({"type": "text", "text": "Released."}),
         ])
-        _, reply, ask, options = sp.read_session(path)
+        _, reply, ask, options, _ = sp.read_session(path)
         self.assertEqual((reply, ask, options), ("Released.", "", []))
 
     def test_subagent_text_is_ignored(self):
@@ -67,6 +67,57 @@ class ReadSession(unittest.TestCase):
             dict(assistant({"type": "text", "text": "Subagent chatter"}), isSidechain=True),
         ])
         self.assertEqual(sp.read_session(path)[1], "Main reply")
+
+
+class SideChats(unittest.TestCase):
+    def side_chat(self):
+        """A parent session and a btw side chat forked from it, as the app records them."""
+        root = tempfile.mkdtemp()
+        folder = os.path.join(root, "acct", "org")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "local_parent.json"), "w") as fh:
+            json.dump({"sessionId": "local_parent", "cliSessionId": "cli-parent",
+                       "title": "Task feasibility cross-check"}, fh)
+        with open(os.path.join(folder, "local_side.json"), "w") as fh:
+            json.dump({"sessionId": "local_side", "cliSessionId": "cli-side",
+                       "title": "btw: Is there any way we can get the first touch",
+                       "forkedFromSessionId": "local_parent",
+                       "spawnedFrom": {"sessionId": "local_parent", "btw": True, "sideSession": True}},
+                      fh, separators=(",", ":"))
+        return root
+
+    def side_prompt(self, text):
+        return {"type": "user", "sessionId": "cli-side", "message": {"role": "user", "content": [
+            {"type": "text", "text": "<system-reminder>\nThe user forked this session.\n</system-reminder>"},
+            {"type": "text", "text": "<!-- attach -->\n> quoted earlier reply\n\n" + text}]}}
+
+    def test_side_chat_card_names_its_parent_and_latest_question(self):
+        path = transcript([
+            dict(user("Check the task"), sessionId="cli-parent"),
+            dict(assistant(wrap_up("Post the questions?", [{"label": "Yes"}])), sessionId="cli-parent"),
+            {"type": "custom-title", "customTitle": "btw: Is there any way we can get the first touch"},
+            self.side_prompt("btw: is there any way we can get first touch?"),
+            dict(assistant({"type": "text", "text": "Yes, from the first page view."}), sessionId="cli-side"),
+            self.side_prompt("Add the comparison to the report"),
+            dict(assistant({"type": "text", "text": "I added the comparison as a new section."}), sessionId="cli-side"),
+        ])
+        with mock.patch.object(sp, "SESSIONS_DIR", self.side_chat()):
+            name, reply, ask, options, latest = sp.read_session(path, "cli-side")
+            self.assertEqual(latest, "Add the comparison to the report")
+            self.assertEqual((ask, options), ("", []))  # the parent's buttons don't carry over
+            title, body = sp.card_text("cli-side", name, reply, latest)
+            self.assertEqual(title, "Side chat · Task feasibility cross-check")
+            self.assertEqual(body, "You asked: Add the comparison to the report\n\n"
+                                   "I added the comparison as a new section.")
+            # the parent keeps its own name
+            self.assertEqual(sp.card_text("cli-parent", "Task feasibility cross-check", "r", "q"),
+                             ("Task feasibility cross-check", "r"))
+
+    def test_prompt_text_skips_app_notes_and_tool_results(self):
+        self.assertEqual(sp.prompt_text(self.side_prompt("hello")), "hello")
+        self.assertIsNone(sp.prompt_text({"type": "user", "message": {"content": "<task-notification>x"}}))
+        self.assertIsNone(sp.prompt_text({"type": "user", "message": {"content": [
+            {"type": "tool_result", "content": "ok"}]}}))
 
 
 class PendingBackground(unittest.TestCase):
