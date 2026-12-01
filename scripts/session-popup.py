@@ -48,6 +48,35 @@ MAX_AGE_HOURS = 2
 DONE = re.compile(r"<task-id>([A-Za-z0-9_-]+)</task-id>")
 
 
+# ---- always run the newest installed version ---------------------------------
+def _version(name):
+    try:
+        return tuple(int(x) for x in name.split("."))
+    except ValueError:
+        return None
+
+
+def newer_install():
+    """The newest installed copy of this plugin's script, if newer than this one.
+
+    Claude Code keeps each installed version in its own folder
+    (.../session-popup/<version>/) and a running session keeps using the
+    version it started with. Handing every event to the newest copy means an
+    update takes effect without restarting sessions.
+    """
+    mine = _version(os.path.basename(PLUGIN_ROOT))
+    if mine is None:
+        return None  # not running from a versioned plugin folder (e.g. a checkout)
+    base = os.path.dirname(PLUGIN_ROOT)
+    best, best_version = None, mine
+    for name in os.listdir(base):
+        version = _version(name)
+        script = os.path.join(base, name, "scripts", "session-popup.py")
+        if version and version > best_version and os.path.exists(script):
+            best, best_version = script, version
+    return best
+
+
 # ---- building the pop-up ------------------------------------------------------
 def binary_path():
     with open(SOURCE, "rb") as fh:
@@ -399,6 +428,13 @@ def describe(config):
 def main():
     if sys.platform != "darwin":
         return 0
+    newer = None
+    try:
+        newer = newer_install()
+    except OSError:
+        pass
+    if newer:
+        os.execv(sys.executable, [sys.executable, newer] + sys.argv[1:])  # stdin carries over
     args = sys.argv[1:]
     if not args:
         hook()
