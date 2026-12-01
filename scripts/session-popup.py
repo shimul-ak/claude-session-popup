@@ -7,10 +7,17 @@ Hook use (reads the hook's JSON on stdin):
   SessionStart  -> run with --build to compile the pop-up in the background
 
 Commands:
-  session-popup.py --build              compile the pop-up if needed (background)
-  session-popup.py --theme NAME         save the theme and show a preview
-  session-popup.py --preview [NAME]     show a preview without saving
-  session-popup.py --themes             list the themes
+  session-popup.py --build                 compile the pop-up if needed (background)
+  session-popup.py --theme NAME            save the theme and show a preview
+  session-popup.py --preview [NAME]        show a preview without saving
+  session-popup.py --themes                list the themes and the current settings
+  session-popup.py --colors JSON [--base NAME]
+                                           your own colours over a base theme, e.g.
+                                           '{"card": "#2A1F3D", "accent": "#D97757"}'
+  session-popup.py --reset-colors          forget your own colours
+  session-popup.py --pause 30m|1h|2h|tomorrow|resume-only|off
+                                           hide cards and sounds for a while
+  session-popup.py --sound NAME|off        Glass, Ping, Pop, Hero, Funk, Purr, Submarine, Tink
 
 A Stop card is skipped while the session still has background work running
 (a background command or agent it started that has not reported back),
@@ -34,6 +41,9 @@ CONFIG = os.path.join(DATA_DIR, "config.json")
 SESSIONS_DIR = os.path.expanduser("~/Library/Application Support/Claude/claude-code-sessions")
 FALLBACK_URL = "claude://code/needs-input?source=desktop_action"
 THEMES = ["purple", "claude-light", "claude-dark", "claude-clay", "claude-auto"]
+COLOR_KEYS = ["card", "border", "title", "text", "meta", "accent", "accentText", "approval",
+              "approvalText", "button", "buttonText", "pill", "pillText"]
+SOUNDS = ["Glass", "Ping", "Pop", "Hero", "Funk", "Purr", "Submarine", "Tink"]
 MAX_AGE_HOURS = 2
 DONE = re.compile(r"<task-id>([A-Za-z0-9_-]+)</task-id>")
 
@@ -207,12 +217,22 @@ def notify(name, reply, session_id, kind="done", ask="", options=None):
              json.dumps({"ask": ask, "options": options or []})],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         return
-    # not built yet (or no Swift compiler): a plain macOS notification with sound
+    # not built yet (or no Swift compiler): a plain macOS notification, unless paused
+    config = {}
+    try:
+        with open(CONFIG) as fh:
+            config = json.load(fh)
+    except Exception:
+        pass
+    until = config.get("pausedUntil")
+    if until == -1 or (until and until > datetime.now().timestamp()):
+        return
     title = (name or "Claude").replace('"', "'")
     text = ((reply or "Waiting for you").split("\n")[0][:200]).replace('"', "'")
     subprocess.Popen(
         ["osascript", "-e", 'display notification "%s" with title "%s" sound name "%s"'
-         % (text, title, "Ping" if kind == "approval" else "Glass")],
+         % (text, title, "Ping" if kind == "approval" else (config.get("sound") or "Glass")
+            if config.get("sound") != "off" else "")],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
@@ -248,6 +268,23 @@ def hook():
 
 
 # ---- commands ---------------------------------------------------------------------
+def load_config():
+    try:
+        with open(CONFIG) as fh:
+            return json.load(fh)
+    except Exception:
+        return {}
+
+
+def save_config(config):
+    os.makedirs(DATA_DIR, exist_ok=True)
+    with open(CONFIG, "w") as fh:
+        json.dump(config, fh, indent=2, sort_keys=True)
+    popup = binary_path()
+    if os.path.exists(popup):  # apply to a stack that is already on screen
+        subprocess.run([popup, "--reload"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def preview(theme):
     popup = ensure_built(wait=True)
     if not popup:
@@ -258,6 +295,35 @@ def preview(theme):
     return 0
 
 
+def pause_until(word):
+    now = datetime.now()
+    m = re.fullmatch(r"(\d+)\s*(m|min|mins|minutes|h|hr|hrs|hours)", word)
+    if m:
+        n = int(m.group(1))
+        return (now + timedelta(minutes=n if m.group(2).startswith("m") else n * 60)).timestamp()
+    if word == "tomorrow":
+        return (now + timedelta(days=1)).replace(hour=8, minute=0, second=0, microsecond=0).timestamp()
+    if word in ("resume-only", "until-resume", "indefinite"):
+        return -1
+    return None
+
+
+def describe(config):
+    theme = config.get("theme", "claude-auto")
+    lines = ["Theme: %s%s" % (theme, " (on %s)" % config.get("base", "claude-auto") if theme == "custom" else "")]
+    if config.get("colors"):
+        lines.append("Your colours: " + ", ".join("%s %s" % kv for kv in sorted(config["colors"].items())))
+    lines.append("Sound: %s" % config.get("sound", "Glass"))
+    until = config.get("pausedUntil")
+    if until == -1:
+        lines.append("Paused until you resume")
+    elif until and until > datetime.now().timestamp():
+        lines.append("Paused until %s" % datetime.fromtimestamp(until).strftime("%a %-I:%M %p").lower())
+    else:
+        lines.append("Not paused")
+    return "\n".join(lines)
+
+
 def main():
     if sys.platform != "darwin":
         return 0
@@ -265,35 +331,84 @@ def main():
     if not args:
         hook()
         return 0
-    if args[0] == "--build":
+    cmd = args[0]
+    arg = args[1] if len(args) > 1 else None
+    config = load_config()
+    if cmd == "--build":
         ensure_built()
         return 0
-    if args[0] == "--themes":
-        current = "claude-auto"
-        try:
-            current = json.load(open(CONFIG)).get("theme", current)
-        except Exception:
-            pass
-        for t in THEMES:
+    if cmd == "--themes":
+        current = config.get("theme", "claude-auto")
+        for t in THEMES + (["custom"] if config.get("colors") else []):
             print(("* " if t == current else "  ") + t)
+        print()
+        print(describe(config))
         return 0
-    if args[0] in ("--theme", "--preview"):
-        theme = args[1] if len(args) > 1 else None
-        if theme and theme not in THEMES:
-            print("Unknown theme %r. Choose one of: %s" % (theme, ", ".join(THEMES)))
+    if cmd in ("--theme", "--preview"):
+        valid = THEMES + (["custom"] if config.get("colors") else [])
+        if arg and arg not in valid:
+            print("Unknown theme %r. Choose one of: %s" % (arg, ", ".join(valid)))
             return 1
-        if args[0] == "--theme" and theme:
-            os.makedirs(DATA_DIR, exist_ok=True)
-            config = {}
-            try:
-                config = json.load(open(CONFIG))
-            except Exception:
-                pass
-            config["theme"] = theme
-            with open(CONFIG, "w") as fh:
-                json.dump(config, fh, indent=2)
-            print("Theme set to %s. New cards use it." % theme)
-        return preview(theme)
+        if cmd == "--theme" and arg:
+            config["theme"] = arg
+            save_config(config)
+            print("Theme set to %s." % arg)
+        return preview(arg)
+    if cmd == "--colors":
+        try:
+            colors = json.loads(arg or "")
+            assert isinstance(colors, dict)
+        except Exception:
+            print("Give the colours as JSON, e.g. '{\"card\": \"#2A1F3D\", \"accent\": \"#D97757\"}'")
+            return 1
+        bad = [k for k in colors if k not in COLOR_KEYS]
+        bad += [k for k, v in colors.items() if not re.fullmatch(r"#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})", str(v))]
+        if bad:
+            print("Not understood: %s. Colour names: %s. Values: #RRGGBB." % (", ".join(sorted(set(bad))), ", ".join(COLOR_KEYS)))
+            return 1
+        config.setdefault("colors", {}).update({k: v if v.startswith("#") else "#" + v for k, v in colors.items()})
+        if "--base" in args:
+            base = args[args.index("--base") + 1] if args.index("--base") + 1 < len(args) else ""
+            if base not in THEMES:
+                print("Unknown base theme %r. Choose one of: %s" % (base, ", ".join(THEMES)))
+                return 1
+            config["base"] = base
+        config["theme"] = "custom"
+        save_config(config)
+        print(describe(config))
+        return preview("custom")
+    if cmd == "--reset-colors":
+        config.pop("colors", None)
+        config.pop("base", None)
+        if config.get("theme") == "custom":
+            config["theme"] = "claude-auto"
+        save_config(config)
+        print(describe(config))
+        return 0
+    if cmd == "--pause":
+        if arg in (None, "off", "resume"):
+            config.pop("pausedUntil", None)
+        else:
+            until = pause_until(arg)
+            if until is None:
+                print("Say how long: 30m, 1h, 2h, tomorrow, resume-only, or off.")
+                return 1
+            config["pausedUntil"] = until
+        save_config(config)
+        print(describe(config))
+        return 0
+    if cmd == "--sound":
+        name = (arg or "").capitalize() if arg and arg.lower() != "off" else "off"
+        if name != "off" and name not in SOUNDS:
+            print("Choose off or one of: %s" % ", ".join(SOUNDS))
+            return 1
+        config["sound"] = name
+        save_config(config)
+        if name != "off":
+            subprocess.Popen(["afplay", "/System/Library/Sounds/%s.aiff" % name],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        print(describe(config))
+        return 0
     print(__doc__)
     return 0
 

@@ -10,8 +10,20 @@ A Claude Code plugin for macOS. When a session in the Claude desktop app is wait
 - **One click opens the session.** ✕ closes a card without opening it.
 - **Expand a card (⌄)** to see the full reply, plus the session's question and its buttons. A reply button opens the session and pastes that answer into the message box; you press Enter. App buttons such as Commit open the session so you can use them there.
 - **A tidy stack.** Newest card on top and three at a time; "+N more waiting" shows the rest. A session that finishes again replaces its own card. Cards stay until you click, close or clear them.
+- **Snooze a card** with its clock button: 10 minutes, 1 hour or tomorrow morning. It comes back with a sound, unless that session finishes again first, in which case the new card shows straight away.
+- **Pause everything** for 30 minutes, 1 hour, until tomorrow morning or until you resume. While paused, cards and sounds are hidden. Cards still collect, and they appear together with one sound when the pause ends.
 - **Drag the stack anywhere.** Its place is remembered.
-- **Approval requests** get an amber card, when Claude Code reports one.
+- **Approval requests** get their own card and sound, when Claude Code reports one.
+
+## The menu
+
+Right-click any card, or click **⋯** under the stack:
+
+- **Theme:** the built-in themes, plus **Custom colours** once you've set some
+- **Pause pop-ups** (or **Resume pop-ups** while paused)
+- **Sound:** off, or Glass, Ping, Pop, Hero, Funk, Purr, Submarine or Tink
+- **Snoozed:** your snoozed cards and when each comes back; pick one to bring it back now
+- **Reset position:** back to the top-right corner
 
 ## Themes
 
@@ -25,7 +37,47 @@ A Claude Code plugin for macOS. When a session in the Claude desktop app is wait
 
 The Claude colours are the Claude desktop app's own tokens: clay `#D97757`, hover `#C86848`, emphasis `#BA5B3C`, and its warm grey ramp.
 
-To preview or switch, type `/session-popup:theme` in Claude Code, or `/session-popup:theme claude-dark`.
+To preview or switch, use the menu, or type `/session-popup:theme` in Claude Code (or `/session-popup:theme claude-dark`).
+
+### Your own colours
+
+Start from any theme and change only the colours you want. Describe them to Claude:
+
+```
+/session-popup:theme custom dark navy cards with clay buttons
+```
+
+Or set them yourself:
+
+```bash
+python3 scripts/session-popup.py --colors '{"card": "#1B2A4A", "accent": "#D97757", "text": "#C9D3E6"}' --base claude-dark
+```
+
+![Custom colours next to claude-dark](docs/custom-colours.png)
+
+| Colour | What it paints |
+|---|---|
+| `card` | Card background (the border follows it unless `border` is set) |
+| `border` | Card outline |
+| `title` | Session name and the question |
+| `text` | The reply |
+| `meta` | The time and the small icons |
+| `accent` | The tick dot and the answer buttons |
+| `accentText` | The tick and the answer-button text |
+| `approval` | The approval dot and text |
+| `approvalText` | The "!" in the approval dot |
+| `button`, `buttonText` | App buttons such as Commit |
+| `pill`, `pillText` | The ⋯, Clear all and +N more pills |
+
+`--reset-colors` forgets them.
+
+## Commands
+
+| Command | Does |
+|---|---|
+| `/session-popup:theme [name or your colours]` | Preview or switch the theme, or make your own colours |
+| `/session-popup:pause [30m, 1h, tomorrow, resume-only, off]` | Pause or resume cards and sounds; `off` resumes early |
+| `/session-popup:sound [name or off]` | Choose the sound |
 
 ## Install
 
@@ -57,7 +109,8 @@ The first session after installing compiles the pop-up in the background, which 
 - The script reads the session's history file to find the name, the last reply, the question and its buttons. It also checks for background work still running.
 - It finds the session's own link in the desktop app's session files (`~/Library/Application Support/Claude/claude-code-sessions/…/local_<id>.json`, which hold the Claude Code session id). The link is `claude://code/continue?session=local_<id>`.
 - `popup/SessionPopup.swift` is a small AppKit app, compiled on your Mac into `~/.claude/session-popup/bin/`. The first card starts one window that holds the stack; later cards are handed to it.
-- Your settings live in `~/.claude/session-popup/`: `config.json` (theme) and `position.json` (where you dragged the stack).
+- Your settings live in `~/.claude/session-popup/`: `config.json` (theme, colours, sound, pause) and `position.json` (where you dragged the stack).
+- Cards and pills are accessible buttons, so VoiceOver can read and press them and open the menu.
 
 **Caveat:** the session link, the session files and the history format belong to the Claude desktop app and aren't a documented API. An app update could change them. If it does, cards still appear, but a click may open the "Sessions waiting for you" list instead of the session.
 
