@@ -108,7 +108,7 @@ The first session after installing compiles the pop-up in the background, which 
 - `hooks/hooks.json` runs `scripts/session-popup.py` on `Stop`, `Notification` and `SessionStart`.
 - The script reads the session's history file to find the name, the last reply, the question and its buttons. It also checks for background work still running.
 - It finds the session's own link in the desktop app's session files (`~/Library/Application Support/Claude/claude-code-sessions/…/local_<id>.json`, which hold the Claude Code session id). The link is `claude://code/continue?session=local_<id>`.
-- `popup/SessionPopup.swift` is a small AppKit app, compiled on your Mac into `~/.claude/session-popup/bin/`. The first card starts one window that holds the stack; later cards are handed to it.
+- `popup/SessionPopup.swift` is a small AppKit app, compiled on your Mac into `~/.claude/session-popup/bin/`. The first card starts one window that holds the stack; later cards are handed to it. After a plugin update the pop-up is rebuilt under a new name; the running stack notices, passes its cards (and snoozes) to the new build, and exits, so updates take effect without losing cards.
 - Your settings live in `~/.claude/session-popup/`: `config.json` (theme, colours, sound, pause) and `position.json` (where you dragged the stack).
 - Cards and pills are accessible buttons, so VoiceOver can read and press them and open the menu.
 

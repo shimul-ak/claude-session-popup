@@ -189,7 +189,11 @@ if a.count > 1 && a[1] == "--reload" {
     exit(0)
 }
 
-let payload: [String: String] = previewMode ? [:] : [
+// --resume: a newer build taking over the cards an updated (older) stack handed it
+let resumeMode = a.count > 1 && a[1] == "--resume"
+let handoverPath = dataDir + "handover.json"
+
+let payload: [String: String] = (previewMode || resumeMode) ? [:] : [
     "kind": a.count > 1 ? a[1] : "done",
     "id": a.count > 2 ? a[2] : UUID().uuidString,
     "title": a.count > 3 ? a[3] : "A Claude session finished",
@@ -198,20 +202,51 @@ let payload: [String: String] = previewMode ? [:] : [
     "extras": a.count > 6 ? a[6] : "",
 ]
 try? FileManager.default.createDirectory(atPath: dataDir, withIntermediateDirectories: true)
+var hostLock: Int32 = -1
 if !previewMode {
-    let lockFD = open(dataDir + ".host.lock", O_CREAT | O_RDWR, 0o644)
-    if flock(lockFD, LOCK_EX | LOCK_NB) != 0 {
-        DistributedNotificationCenter.default().postNotificationName(
-            channel, object: nil, userInfo: payload, deliverImmediately: true)
+    hostLock = open(dataDir + ".host.lock", O_CREAT | O_RDWR, 0o644)
+    _ = fcntl(hostLock, F_SETFD, FD_CLOEXEC)  // never pass the lock to processes we start
+    var locked = flock(hostLock, LOCK_EX | LOCK_NB) == 0
+    if resumeMode {
+        // the old stack is exiting; wait up to 3 seconds for it to let go
+        for _ in 0..<30 where !locked { usleep(100_000); locked = flock(hostLock, LOCK_EX | LOCK_NB) == 0 }
+    }
+    if !locked {
+        // another stack is running: hand it our card (or the handed-over cards) and exit
+        var outgoing: [[String: String]] = resumeMode ? [] : [payload]
+        if resumeMode, let d = try? Data(contentsOf: URL(fileURLWithPath: handoverPath)),
+           let list = try? JSONSerialization.jsonObject(with: d) as? [[String: String]] {
+            outgoing = list
+            try? FileManager.default.removeItem(atPath: handoverPath)
+        }
+        for p in outgoing {
+            DistributedNotificationCenter.default().postNotificationName(
+                channel, object: nil, userInfo: p, deliverImmediately: true)
+            usleep(100_000)
+        }
         usleep(150_000)
         exit(0)
     }
 }
 
+/// The newest built pop-up in ~/.claude/session-popup/bin, if it isn't this one.
+func newerBuild() -> String? {
+    let bin = dataDir + "bin/"
+    let me = (CommandLine.arguments[0] as NSString).lastPathComponent
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: bin)) ?? []
+    let builds = names.filter { $0.hasPrefix("session-popup-") && !$0.contains(".") && $0 != me }
+    let dated = builds.compactMap { n -> (String, Date)? in
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: bin + n),
+              let m = attrs[.modificationDate] as? Date else { return nil }
+        return (bin + n, m)
+    }
+    return dated.max { $0.1 < $1.1 }?.0
+}
+
 // ---- host ----------------------------------------------------------------------
 struct Option { var label: String; var reply: Bool }
 struct Card {
-    var id, kind, title, body, url, ask: String
+    var id, kind, title, body, url, ask, extras: String
     var options: [Option]
     var added: Date
     var expanded = false
@@ -392,11 +427,16 @@ final class Stack: NSObject {
                 }
             }
         }
-        let card = Card(id: p["id"] ?? "", kind: p["kind"] ?? "done", title: p["title"] ?? "",
-                        body: p["body"] ?? "", url: p["url"] ?? "", ask: ask, options: options,
-                        added: Date())
+        var card = Card(id: p["id"] ?? "", kind: p["kind"] ?? "done", title: p["title"] ?? "",
+                        body: p["body"] ?? "", url: p["url"] ?? "", ask: ask, extras: p["extras"] ?? "",
+                        options: options, added: Date())
+        // cards handed over from an older stack keep their time and snooze
+        if let t = Double(p["added"] ?? "") { card.added = Date(timeIntervalSince1970: t) }
+        if let t = Double(p["snoozedUntil"] ?? ""), t > 0 { card.snoozedUntil = Date(timeIntervalSince1970: t) }
+        let handedOver = p["handover"] == "1"
         cards.removeAll { $0.id == card.id }  // a new card replaces the old one and its snooze
-        cards.insert(card, at: 0)
+        if handedOver { cards.append(card) } else { cards.insert(card, at: 0) }
+        if handedOver { render(); return }  // no sound for cards that were already showing
         emptySince = nil
         if paused { heldWhilePaused = true } else if !silent { play(approval: card.kind == "approval") }
         render()
@@ -458,7 +498,30 @@ final class Stack: NSObject {
         render()
     }
 
+    /// After an update the pop-up is rebuilt under a new name and the old file is
+    /// removed. The running stack then passes its cards to the new build and exits,
+    /// so updates take effect without losing cards.
+    func handOverIfUpdated() -> Bool {
+        guard !previewMode, !FileManager.default.fileExists(atPath: CommandLine.arguments[0]),
+              let next = newerBuild() else { return false }
+        let list: [[String: String]] = cards.map { c in [
+            "kind": c.kind, "id": c.id, "title": c.title, "body": c.body, "url": c.url,
+            "extras": c.extras, "added": String(c.added.timeIntervalSince1970),
+            "snoozedUntil": c.snoozedUntil.map { String($0.timeIntervalSince1970) } ?? "",
+            "handover": "1"] }
+        guard let d = try? JSONSerialization.data(withJSONObject: list),
+              (try? d.write(to: URL(fileURLWithPath: handoverPath))) != nil else { return false }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: next)
+        p.arguments = ["--resume"]
+        guard (try? p.run()) != nil else { return false }
+        if hostLock >= 0 { close(hostLock) }  // lets the new build take the stack
+        NSApp.terminate(nil)
+        return true
+    }
+
     func tick() {
+        if handOverIfUpdated() { return }
         let now = Date()
         var woke = false
         for i in cards.indices {
@@ -833,6 +896,13 @@ if previewMode {
     for p in sample { stack.add(p, silent: true) }
     stack.toggle("preview-1")
     DispatchQueue.main.asyncAfter(deadline: .now() + 90) { NSApp.terminate(nil) }  // previews close themselves
+} else if resumeMode {
+    if let d = try? Data(contentsOf: URL(fileURLWithPath: handoverPath)),
+       let list = try? JSONSerialization.jsonObject(with: d) as? [[String: String]] {
+        for p in list { stack.add(p) }
+    }
+    try? FileManager.default.removeItem(atPath: handoverPath)
+    if stack.cards.isEmpty { stack.emptySince = Date() }
 } else {
     stack.add(payload)
 }
