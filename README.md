@@ -7,7 +7,8 @@ A Claude Code plugin for macOS. When a session in the Claude desktop app is wait
 ## What it does
 
 - **Only when a session is really waiting.** A session that still has a background command or agent running stays quiet, because it will carry on by itself.
-- **One click opens the session.** ✕ closes a card without opening it.
+- **One click opens the session.** ✕ closes a card without opening it. Replying to a session in the app clears its card too.
+- **Scheduled tasks stay quiet.** Runs started by a scheduled task don't pop up, since they don't need you. To get cards for them, run `python3 scripts/session-popup.py --scheduled on`.
 - **Expand a card (⌄)** to see the full reply, plus the session's question and its buttons. A reply button opens the session and pastes that answer into the message box; you press Enter. App buttons such as Commit open the session so you can use them there.
 - **A tidy stack.** Newest card on top and three at a time; "+N more waiting" shows the rest. A session that finishes again replaces its own card. Cards stay until you click, close or clear them.
 - **Snooze a card** with its clock button: 10 minutes, 1 hour or tomorrow morning. It comes back with a sound, unless that session finishes again first, in which case the new card shows straight away.
@@ -106,7 +107,7 @@ The first session after installing compiles the pop-up in the background, which 
 
 ## How it works
 
-- `hooks/hooks.json` runs `scripts/session-popup.py` on `Stop`, `Notification` and `SessionStart`.
+- `hooks/hooks.json` runs `scripts/session-popup.py` on `Stop`, `Notification`, `SessionStart` and `UserPromptSubmit` (to clear the card of a session you're replying to).
 - The script reads the session's history file to find the name, the last reply, the question and its buttons. It also checks for background work still running.
 - It finds the session's own link in the desktop app's session files (`~/Library/Application Support/Claude/claude-code-sessions/…/local_<id>.json`, which hold the Claude Code session id). The link is `claude://code/continue?session=local_<id>`.
 - `popup/SessionPopup.swift` is a small AppKit app, compiled on your Mac into `~/.claude/session-popup/bin/`. The first card starts one window that holds the stack; later cards are handed to it. After a plugin update the pop-up is rebuilt under a new name; the running stack notices, passes its cards (and snoozes) to the new build, and exits, so updates take effect without losing cards. Sessions that were already open keep the plugin version they started with, so the script hands each event to the newest installed version: updates apply from the next reply, with no restarts.

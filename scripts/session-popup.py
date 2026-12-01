@@ -2,6 +2,7 @@
 """Session Popup hook for Claude Code on macOS.
 
 Hook use (reads the hook's JSON on stdin):
+  UserPromptSubmit -> clear that session's card: you're already answering it
   Stop          -> a card when a session is really waiting for you
   Notification  -> an amber card when a session needs your approval
   SessionStart  -> run with --build to compile the pop-up in the background
@@ -18,6 +19,7 @@ Commands:
   session-popup.py --pause 30m|1h|2h|tomorrow|resume-only|off
                                            hide cards and sounds for a while
   session-popup.py --sound NAME|off        Glass, Ping, Pop, Hero, Funk, Purr, Submarine, Tink
+  session-popup.py --scheduled on|off      cards for scheduled-task runs (off by default)
 
 A Stop card is skipped while the session still has background work running
 (a background command or agent it started that has not reported back),
@@ -307,6 +309,14 @@ def card_text(session_id, name, reply, latest):
 
 
 # ---- showing a card -------------------------------------------------------------
+def clear_card(session_id):
+    """Take this session's card off the stack (you are replying to it)."""
+    popup = binary_path()
+    if session_id and os.path.exists(popup):
+        subprocess.Popen([popup, "--remove", session_id], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+
+
 def notify(name, reply, session_id, kind="done", ask="", options=None):
     popup = ensure_built()
     if popup:
@@ -326,13 +336,22 @@ def notify(name, reply, session_id, kind="done", ask="", options=None):
     until = config.get("pausedUntil")
     if until == -1 or (until and until > datetime.now().timestamp()):
         return
-    title = (name or "Claude").replace('"', "'")
-    text = ((reply or "Waiting for you").split("\n")[0][:200]).replace('"', "'")
-    subprocess.Popen(
-        ["osascript", "-e", 'display notification "%s" with title "%s" sound name "%s"'
-         % (text, title, "Ping" if kind == "approval" else (config.get("sound") or "Glass")
-            if config.get("sound") != "off" else "")],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    subprocess.Popen(["osascript", "-e", fallback_script(name, reply, kind, config.get("sound"))],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def fallback_script(name, reply, kind, sound):
+    """AppleScript for a plain macOS notification. With the sound off it has no
+    "sound name" part at all: an empty sound name makes the notification fail."""
+    def quoted(text):
+        return '"%s"' % text.replace("\\", "\\\\").replace('"', "'")
+    title = quoted(name or "Claude")
+    text = quoted((reply or "Waiting for you").split("\n")[0][:200])
+    script = "display notification %s with title %s" % (text, title)
+    if sound != "off":
+        chosen = sound or "Glass"
+        script += ' sound name "%s"' % ("Ping" if kind == "approval" and chosen != "Ping" else chosen)
+    return script
 
 
 def hook():
@@ -346,6 +365,12 @@ def hook():
     if event == "SessionStart":
         ensure_built()
         return
+    if event == "UserPromptSubmit":
+        clear_card(session_id)
+        return
+    _, record = app_session(session_id)
+    if record.get("scheduledTaskId") and not load_config().get("scheduledTasks"):
+        return  # a scheduled task ran by itself; it isn't waiting on you
     if event == "Notification":
         message = data.get("message", "")
         if "waiting for your input" in message.lower():
@@ -415,6 +440,7 @@ def describe(config):
     if config.get("colors"):
         lines.append("Your colours: " + ", ".join("%s %s" % kv for kv in sorted(config["colors"].items())))
     lines.append("Sound: %s" % config.get("sound", "Glass"))
+    lines.append("Scheduled-task cards: %s" % ("on" if config.get("scheduledTasks") else "off"))
     until = config.get("pausedUntil")
     if until == -1:
         lines.append("Paused until you resume")
@@ -502,6 +528,14 @@ def main():
                 print("Say how long: 30m, 1h, 2h, tomorrow, resume-only, or off.")
                 return 1
             config["pausedUntil"] = until
+        save_config(config)
+        print(describe(config))
+        return 0
+    if cmd == "--scheduled":
+        if arg not in ("on", "off"):
+            print("Say on or off.")
+            return 1
+        config["scheduledTasks"] = arg == "on"
         save_config(config)
         print(describe(config))
         return 0

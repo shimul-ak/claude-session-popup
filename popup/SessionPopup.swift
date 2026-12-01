@@ -4,6 +4,7 @@
 //     extras-json: {"ask": "...", "options": [{"label": "...", "reply": true}]}
 //   session-popup --preview [theme]   sample cards in a theme (does not touch real cards)
 //   session-popup --reload            tell the running stack to re-read config.json now
+//   session-popup --remove <id>       take a session's card off the stack (you replied to it)
 //
 // One window holds every card. The first call becomes the host; later calls hand
 // their card to it (a distributed notification) and exit.
@@ -32,6 +33,7 @@ let dataDir = testDir.map { $0.hasSuffix("/") ? $0 : $0 + "/" } ?? NSHomeDirecto
 let channelSuffix = testDir.map { "." + $0.filter { $0.isLetter || $0.isNumber } } ?? ""
 let channel = Notification.Name("io.github.shimul-ak.session-popup.add" + channelSuffix)
 let reloadChannel = Notification.Name("io.github.shimul-ak.session-popup.reload" + channelSuffix)
+let removeChannel = Notification.Name("io.github.shimul-ak.session-popup.remove" + channelSuffix)
 let configPath = dataDir + "config.json"
 let collapsedCount = 3, cardW: CGFloat = 360, gap: CGFloat = 8
 let pad: CGFloat = 14, textX: CGFloat = 44, pillH: CGFloat = 26, margin: CGFloat = 16
@@ -182,6 +184,12 @@ func resolveTheme(_ name: String) -> Theme {
 let a = CommandLine.arguments
 let previewMode = a.count > 1 && a[1] == "--preview"
 var previewTheme: String? = previewMode && a.count > 2 ? a[2] : nil
+if a.count > 2 && a[1] == "--remove" {
+    DistributedNotificationCenter.default().postNotificationName(
+        removeChannel, object: nil, userInfo: ["id": a[2]], deliverImmediately: true)
+    usleep(150_000)
+    exit(0)
+}
 if a.count > 1 && a[1] == "--reload" {
     DistributedNotificationCenter.default().postNotificationName(
         reloadChannel, object: nil, userInfo: nil, deliverImmediately: true)
@@ -396,6 +404,8 @@ final class Stack: NSObject {
                 self, selector: #selector(received(_:)), name: channel, object: nil)
             DistributedNotificationCenter.default().addObserver(
                 self, selector: #selector(reload), name: reloadChannel, object: nil)
+            DistributedNotificationCenter.default().addObserver(
+                self, selector: #selector(removeRequested(_:)), name: removeChannel, object: nil)
         }
         NotificationCenter.default.addObserver(
             forName: NSWindow.didMoveNotification, object: panel, queue: .main) { [weak self] _ in
@@ -403,6 +413,11 @@ final class Stack: NSObject {
         }
         lastLook = look()
         Timer.scheduledTimer(withTimeInterval: fast ? 1 : 15, repeats: true) { [weak self] _ in self?.tick() }
+    }
+
+    @objc func removeRequested(_ n: Notification) {
+        guard let id = (n.userInfo as? [String: String])?["id"], cards.contains(where: { $0.id == id }) else { return }
+        remove(id)
     }
 
     @objc func received(_ n: Notification) {
