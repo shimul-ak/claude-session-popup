@@ -144,7 +144,7 @@ function Add-Card($item, [bool]$silent) {
     if ($item.snoozedUntil) { $snoozed = [DateTimeOffset]::FromUnixTimeMilliseconds([long]([double]$item.snoozedUntil * 1000)).LocalDateTime }
     $card = @{ id = [string]$item.id; kind = [string]$item.kind; title = [string]$item.title; body = [string]$item.body
         url = [string]$item.url; ask = [string]$item.ask; options = $options; added = $added; expanded = $false; snoozedUntil = $snoozed }
-    if ($card.kind -eq 'approval' -and $options.Count -gt 0) { $card.expanded = $true }  # a question shows its options
+    if ($options.Count -gt 0) { $card.expanded = $true }  # a card with options shows them straight away (as on macOS 1.3.1)
     if ($item.handover) { [void]$script:Cards.Add($card) } else { $script:Cards.Insert(0, $card) }
     $script:EmptySince = $null
     if (-not $item.handover -and -not $silent) {
