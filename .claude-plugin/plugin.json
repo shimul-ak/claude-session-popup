@@ -1,0 +1,23 @@
+{
+  "name": "session-popup",
+  "displayName": "Session Popup",
+  "version": "1.0.0",
+  "description": "macOS pop-up cards with a sound when a Claude Code session is waiting for you. One click opens the session; expand a card to see the full reply and answer its question.",
+  "author": {
+    "name": "shimul-ak",
+    "url": "https://github.com/shimul-ak"
+  },
+  "homepage": "https://github.com/shimul-ak/claude-session-popup",
+  "repository": "https://github.com/shimul-ak/claude-session-popup",
+  "license": "MIT",
+  "keywords": [
+    "notifications",
+    "macos",
+    "claude-desktop",
+    "hooks"
+  ],
+  "icon": "./.claude-plugin/icon.png",
+  "network": {
+    "hosts": []
+  }
+}

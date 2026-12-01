@@ -1,0 +1,302 @@
+#!/usr/bin/env python3
+"""Session Popup hook for Claude Code on macOS.
+
+Hook use (reads the hook's JSON on stdin):
+  Stop          -> a card when a session is really waiting for you
+  Notification  -> an amber card when a session needs your approval
+  SessionStart  -> run with --build to compile the pop-up in the background
+
+Commands:
+  session-popup.py --build              compile the pop-up if needed (background)
+  session-popup.py --theme NAME         save the theme and show a preview
+  session-popup.py --preview [NAME]     show a preview without saving
+  session-popup.py --themes             list the themes
+
+A Stop card is skipped while the session still has background work running
+(a background command or agent it started that has not reported back),
+because the session carries on by itself when that work finishes.
+"""
+import glob
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+import re
+
+PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SOURCE = os.path.join(PLUGIN_ROOT, "popup", "SessionPopup.swift")
+DATA_DIR = os.path.expanduser("~/.claude/session-popup")
+BIN_DIR = os.path.join(DATA_DIR, "bin")
+CONFIG = os.path.join(DATA_DIR, "config.json")
+SESSIONS_DIR = os.path.expanduser("~/Library/Application Support/Claude/claude-code-sessions")
+FALLBACK_URL = "claude://code/needs-input?source=desktop_action"
+THEMES = ["purple", "claude-light", "claude-dark", "claude-clay", "claude-auto"]
+MAX_AGE_HOURS = 2
+DONE = re.compile(r"<task-id>([A-Za-z0-9_-]+)</task-id>")
+
+
+# ---- building the pop-up ------------------------------------------------------
+def binary_path():
+    with open(SOURCE, "rb") as fh:
+        digest = hashlib.sha256(fh.read()).hexdigest()[:12]
+    return os.path.join(BIN_DIR, "session-popup-" + digest)
+
+
+def ensure_built(wait=False):
+    """Return the pop-up binary, compiling it first if needed.
+
+    Compiling takes 10-30 seconds, so by default it runs in the background and
+    this returns None until it is ready.
+    """
+    path = binary_path()
+    if os.path.exists(path):
+        return path
+    swiftc = shutil.which("swiftc") or ("/usr/bin/swiftc" if os.path.exists("/usr/bin/swiftc") else None)
+    if not swiftc:
+        return None
+    os.makedirs(BIN_DIR, exist_ok=True)
+    building = path + ".building"
+    try:
+        # another hook may already be compiling this version
+        if os.path.exists(building) and (datetime.now().timestamp() - os.path.getmtime(building)) < 300:
+            return None
+        open(building, "w").close()
+    except OSError:
+        return None
+    tmp = path + ".tmp"
+    script = (
+        '"%s" -O "%s" -o "%s" && mv -f "%s" "%s"; rm -f "%s"; '
+        'find "%s" -name "session-popup-*" ! -name "%s*" -delete'
+        % (swiftc, SOURCE, tmp, tmp, path, building, BIN_DIR, os.path.basename(path)))
+    proc = subprocess.Popen(["/bin/sh", "-c", script], stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, start_new_session=True)
+    if wait:
+        proc.wait()
+        return path if os.path.exists(path) else None
+    return None
+
+
+# ---- reading the session ------------------------------------------------------
+def pending_background(transcript_path):
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=MAX_AGE_HOURS)
+    launched, done = {}, set()
+    with open(transcript_path, errors="ignore") as fh:
+        for line in fh:
+            if "toolUseResult" not in line and "<task-id>" not in line:
+                continue
+            try:
+                entry = json.loads(line)
+            except Exception:
+                continue
+            result = entry.get("toolUseResult")
+            if isinstance(result, dict):
+                # Bash run_in_background, and Agent launched in the background
+                task_id = result.get("backgroundTaskId")
+                if not task_id and result.get("status") == "async_launched":
+                    task_id = result.get("agentId")
+                if task_id:
+                    launched[task_id] = entry.get("timestamp", "")
+            if "<task-notification>" in line:
+                done.update(DONE.findall(line))
+    still_running = 0
+    for task_id, stamp in launched.items():
+        if task_id in done:
+            continue
+        try:
+            if datetime.fromisoformat(stamp.replace("Z", "+00:00")) < cutoff:
+                continue
+        except Exception:
+            pass
+        still_running += 1
+    return still_running
+
+
+def read_session(transcript_path):
+    """The session's title, its last written reply, and the next-step question
+    with its buttons (the Claude app's next-step card), if the last turn
+    ended with one."""
+    name, reply, ask, options = "", "", "", []
+    with open(transcript_path, errors="ignore") as fh:
+        for line in fh:
+            if '"custom-title"' in line or '"agent-name"' in line:
+                try:
+                    entry = json.loads(line)
+                    name = entry.get("customTitle") or entry.get("agentName") or name
+                except Exception:
+                    pass
+                continue
+            if '"type":"user"' in line and '"tool_result"' not in line \
+                    and "<task-notification>" not in line:
+                try:
+                    entry = json.loads(line)
+                except Exception:
+                    continue
+                content = entry.get("message", {}).get("content")
+                if not entry.get("isSidechain") and isinstance(content, str) \
+                        and not content.startswith("<"):
+                    ask, options = "", []  # a new prompt: older buttons are stale
+                continue
+            if '"type":"assistant"' not in line:
+                continue
+            try:
+                entry = json.loads(line)
+            except Exception:
+                continue
+            if entry.get("isSidechain"):
+                continue
+            for part in entry.get("message", {}).get("content", []):
+                if part.get("type") == "text" and part.get("text", "").strip():
+                    reply = part["text"]
+                elif part.get("type") == "tool_use" and part.get("name", "").endswith("wrap_up"):
+                    data = part.get("input") or {}
+                    ask = data.get("ask") or ""
+                    actions = data.get("actions") or []
+                    if isinstance(actions, str):
+                        try:
+                            actions = json.loads(actions)
+                        except Exception:
+                            actions = []
+                    options = []
+                    for item in actions if ask else []:
+                        if not isinstance(item, dict):
+                            continue
+                        if item.get("action"):
+                            label = item.get("label") or item["action"].replace("_", " ").capitalize()
+                            options.append({"label": label, "reply": False})
+                        elif item.get("label"):
+                            options.append({"label": item["label"], "reply": True})
+    reply = re.sub(r"`|\*\*|__|^#+ |^> ", "", reply, flags=re.M)
+    reply = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", reply)
+    reply = re.sub(r"[ \t]+", " ", reply)
+    reply = re.sub(r"\n{3,}", "\n\n", reply).strip()
+    if len(reply) > 1500:
+        reply = reply[:1497].rstrip() + "…"
+    return name, reply, ask, options
+
+
+def session_link(session_id):
+    """The Claude desktop app's link that opens this exact session.
+
+    The app keeps one file per session, claude-code-sessions/<account>/<org>/
+    local_<id>.json, holding "cliSessionId" (the id hooks receive), and
+    claude://code/continue?session=local_<id> opens that session.
+    """
+    if not session_id:
+        return FALLBACK_URL
+    needle = '"cliSessionId":"%s"' % session_id
+    for path in glob.glob(os.path.join(SESSIONS_DIR, "*", "*", "local_*.json")):
+        try:
+            with open(path, errors="ignore") as fh:
+                if needle in fh.read(4096):
+                    return "claude://code/continue?session=" + os.path.basename(path)[:-len(".json")]
+        except OSError:
+            continue
+    return FALLBACK_URL
+
+
+# ---- showing a card -------------------------------------------------------------
+def notify(name, reply, session_id, kind="done", ask="", options=None):
+    popup = ensure_built()
+    if popup:
+        subprocess.Popen(
+            [popup, kind, session_id or name or "session", name or "A Claude session finished",
+             reply or "Ready for your reply.", session_link(session_id),
+             json.dumps({"ask": ask, "options": options or []})],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return
+    # not built yet (or no Swift compiler): a plain macOS notification with sound
+    title = (name or "Claude").replace('"', "'")
+    text = ((reply or "Waiting for you").split("\n")[0][:200]).replace('"', "'")
+    subprocess.Popen(
+        ["osascript", "-e", 'display notification "%s" with title "%s" sound name "%s"'
+         % (text, title, "Ping" if kind == "approval" else "Glass")],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def hook():
+    try:
+        data = json.load(sys.stdin)
+    except Exception:
+        data = {}
+    event = data.get("hook_event_name", "")
+    session_id = data.get("session_id", "")
+    path = data.get("transcript_path", "")
+    if event == "SessionStart":
+        ensure_built()
+        return
+    if event == "Notification":
+        message = data.get("message", "")
+        if "waiting for your input" in message.lower():
+            return  # the Stop card already says this
+        try:
+            name = read_session(path)[0]
+        except Exception:
+            name = ""
+        notify(name, message or "Needs your approval", session_id, "approval")
+        return
+    name, reply, ask, options = "", "", "", []
+    try:
+        if pending_background(path):
+            return
+        name, reply, ask, options = read_session(path)
+    except Exception:
+        pass  # if reading fails, still tell the user
+    notify(name, reply, session_id, "done", ask, options)
+
+
+# ---- commands ---------------------------------------------------------------------
+def preview(theme):
+    popup = ensure_built(wait=True)
+    if not popup:
+        print("The pop-up isn't built: install Apple's command line tools (xcode-select --install).")
+        return 1
+    subprocess.Popen([popup, "--preview"] + ([theme] if theme else []),
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    return 0
+
+
+def main():
+    if sys.platform != "darwin":
+        return 0
+    args = sys.argv[1:]
+    if not args:
+        hook()
+        return 0
+    if args[0] == "--build":
+        ensure_built()
+        return 0
+    if args[0] == "--themes":
+        current = "claude-auto"
+        try:
+            current = json.load(open(CONFIG)).get("theme", current)
+        except Exception:
+            pass
+        for t in THEMES:
+            print(("* " if t == current else "  ") + t)
+        return 0
+    if args[0] in ("--theme", "--preview"):
+        theme = args[1] if len(args) > 1 else None
+        if theme and theme not in THEMES:
+            print("Unknown theme %r. Choose one of: %s" % (theme, ", ".join(THEMES)))
+            return 1
+        if args[0] == "--theme" and theme:
+            os.makedirs(DATA_DIR, exist_ok=True)
+            config = {}
+            try:
+                config = json.load(open(CONFIG))
+            except Exception:
+                pass
+            config["theme"] = theme
+            with open(CONFIG, "w") as fh:
+                json.dump(config, fh, indent=2)
+            print("Theme set to %s. New cards use it." % theme)
+        return preview(theme)
+    print(__doc__)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

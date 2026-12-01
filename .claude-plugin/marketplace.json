@@ -1,0 +1,14 @@
+{
+  "name": "session-popup-marketplace",
+  "description": "Session Popup for Claude Code on macOS",
+  "owner": {
+    "name": "shimul-ak"
+  },
+  "plugins": [
+    {
+      "name": "session-popup",
+      "source": "./",
+      "description": "macOS pop-up cards with a sound when a Claude Code session is waiting for you"
+    }
+  ]
+}
