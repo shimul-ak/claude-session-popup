@@ -1,6 +1,6 @@
 # Session Popup
 
-A Claude Code plugin for macOS. When a session in the Claude desktop app is waiting for you, a card pops up with a sound. It shows the session's name and its last reply. One click opens that session.
+A Claude Code plugin for macOS and Windows. When a session in the Claude desktop app is waiting for you, a card pops up with a sound. It shows the session's name and its last reply. One click opens that session.
 
 ![The four themes](docs/themes.png)
 
@@ -105,6 +105,27 @@ The first session after installing compiles the pop-up in the background, which 
 
 **For the answer buttons:** the first time you use one, macOS asks to let `session-popup-…` control your computer (Accessibility). Allow it once. Without it, the answer is copied so you can paste it with ⌘V. After a plugin update the pop-up is rebuilt, and macOS may ask again.
 
+## Windows
+
+The Windows version is a separate plugin in the same repository, `session-popup-windows`. It needs nothing installed beyond the Claude desktop app: it uses Windows PowerShell and the window toolkit built into Windows.
+
+```bash
+claude plugin marketplace add shimul-ak/claude-session-popup
+```
+
+```bash
+claude plugin install session-popup-windows@session-popup-marketplace
+```
+
+It works like the Mac version: the same cards, colours, menu (right-click a card or click the ... pill), snooze, pause and dragging, side-chat labels, quiet scheduled tasks and clearing on reply. The differences:
+
+- **Sounds** are Windows sounds: Notify, Messaging, Calendar, Email, Ding, Chimes, Chord and Tada (`/session-popup-windows:sound`).
+- **Commands** are `/session-popup-windows:theme`, `:pause` and `:sound`.
+- **Answer buttons** open the session and paste the answer into the message box without asking for any permission; you press Enter.
+- **Settings** live in `%USERPROFILE%\.claude\session-popup\`.
+
+**Status: new.** The session reading and settings are tested on macOS with PowerShell 7 (matching the Mac plugin on real sessions), but the pop-up window itself is new on Windows: please report anything that looks off.
+
 ## How it works
 
 - `hooks/hooks.json` runs `scripts/session-popup.py` on `Stop`, `Notification`, `SessionStart` and `UserPromptSubmit` (to clear the card of a session you're replying to).
@@ -120,6 +141,12 @@ The first session after installing compiles the pop-up in the background, which 
 
 ```bash
 python3 -m unittest discover -s tests
+```
+
+Windows (or PowerShell 7 anywhere):
+
+```bash
+powershell -NoProfile -ExecutionPolicy Bypass -File tests/windows/run-tests.ps1
 ```
 
 ## Licence

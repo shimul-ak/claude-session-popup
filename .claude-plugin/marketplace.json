@@ -1,6 +1,6 @@
 {
   "name": "session-popup-marketplace",
-  "description": "Session Popup for Claude Code on macOS",
+  "description": "Session Popup for Claude Code on macOS and Windows",
   "owner": {
     "name": "shimul-ak"
   },
@@ -9,6 +9,11 @@
       "name": "session-popup",
       "source": "./",
       "description": "macOS pop-up cards with a sound when a Claude Code session is waiting for you"
+    },
+    {
+      "name": "session-popup-windows",
+      "source": "./windows",
+      "description": "Windows pop-up cards with a sound when a Claude Code session is waiting for you"
     }
   ]
 }
